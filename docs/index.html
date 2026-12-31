@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>veiled_ex — Elixir 1.17 / OTP 27 SDK for Veiled</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0b0d12; --card: #141822; --fg: #e8ecf4; --muted: #98a2b3; --accent: #7c5cff; --border: #242b3d; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
+    main { max-width: 880px; margin: 0 auto; padding: 3rem 1.5rem 5rem; }
+    h1 { font-size: 2.5rem; margin: 0 0 0.5rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 1.15rem; margin-bottom: 2rem; }
+    section { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    h2 { margin-top: 0; font-size: 1.25rem; color: #c4b5fd; }
+    pre { background: #090b10; border: 1px solid var(--border); border-radius: 8px; padding: 1rem; overflow-x: auto; font-size: 0.9rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    ul { padding-left: 1.25rem; }
+    a { color: #a78bfa; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>veiled_ex</h1>
+    <p class="subtitle">Zero-dependency Elixir 1.17 / OTP 27 SDK for Veiled Bot API v10, native ETF Gateway v10 (<code>zlib-stream</code>), OTP <code>:crypto</code> Ed25519 interactions, and <code>Nostrum</code> compatibility.</p>
+
+    <section>
+      <h2>Install</h2>
+      <pre><code>def deps do
+  [{:veiled, "~> 0.2.0"}]
+end</code></pre>
+    </section>
+
+    <section>
+      <h2>REST v10 + Audit Logs + 429 Backoff</h2>
+      <pre><code>client = Veiled.REST.new(System.fetch_env!("VEILED_BOT_TOKEN"))
+{:ok, me} = Veiled.REST.get_current_user(client)
+{:ok, msg} = Veiled.REST.create_message(
+  client,
+  channel_id,
+  %{"content" => "Hello from veiled_ex!"},
+  reason: "automated greeting"
+)</code></pre>
+    </section>
+
+    <section>
+      <h2>Native ETF Gateway v10 (zlib-stream)</h2>
+      <pre><code>{:ok, _gw} = Veiled.Gateway.start_link(
+  token: System.fetch_env!("VEILED_BOT_TOKEN"),
+  intents: Veiled.Intents.combine([Veiled.Intents.guilds(), Veiled.Intents.guild_messages()]),
+  encoding: :etf,
+  compress: :zlib_stream,
+  on_dispatch: fn event, data -> IO.inspect({event, data}) end
+)</code></pre>
+    </section>
+
+    <section>
+      <h2>Zero-Code-Change Nostrum Compatibility</h2>
+      <pre><code>Veiled.Compat.Nostrum.api_base()     # "https://api.veiled.lol/api/v10"
+Veiled.Compat.Nostrum.gateway_url()  # "wss://gateway.veiled.lol/?v=10&encoding=etf&compress=zlib-stream"
+Veiled.Compat.Nostrum.cdn_base()     # "https://cdn.veiled.lol"
+Veiled.Compat.Nostrum.rewrite_url("https://discord.com/api/v10/users/@me")</code></pre>
+    </section>
+
+    <section>
+      <h2>Links</h2>
+      <ul>
+        <li><a href="https://github.com/veiled-official/veiled_ex">GitHub Repository</a></li>
+        <li><a href="https://veiled.lol">Veiled</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
