@@ -21,10 +21,22 @@ jobs:
         run: |
           mix compile --warnings-as-errors
           mix test --trace
+      - name: Verify Hex package build
+        run: mix local.hex --force && mix hex.build
       - name: Package source archive
-        run: tar -czf "veiled-ex-${GITHUB_REF_NAME}.tar.gz" --exclude=.git .
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="veiled-ex-${GITHUB_REF_NAME}/" -o "dist/veiled-ex-${GITHUB_REF_NAME}.tar.gz" HEAD
+          (cd dist && sha256sum veiled-ex-*.tar.gz > SHA256SUMS.txt)
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: veiled-ex-*.tar.gz
+          files: |
+            dist/veiled-ex-*.tar.gz
+            dist/SHA256SUMS.txt
           generate_release_notes: true
+      - name: Publish to Hex.pm
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        if: ${{ env.HEX_API_KEY != '' }}
+        run: mix hex.publish --yes
