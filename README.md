@@ -21,12 +21,12 @@ Add `veiled` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:veiled, "~> 0.2.0"}
-    # Or directly from GitHub:
-    # {:veiled, github: "veiled-official/veiled_ex"}
+    {:veiled, github: "veiled-official/veiled_ex", tag: "v0.2.0"}
   ]
 end
 ```
+
+The Hex coordinate `{:veiled, "~> 0.2.0"}` becomes available after the Hex release; use the GitHub dependency above until then.
 
 ## Quick Start
 
