@@ -19,3 +19,22 @@ jobs:
         run: mix compile --warnings-as-errors
       - name: Run ExUnit tests
         run: mix test --trace
+      - name: Release packaging dry-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          mix local.hex --force
+          mix hex.build
+          mkdir -p dist
+          archive="veiled-ex-dry-run.tar.gz"
+          prefix="veiled-ex-dry-run/"
+          git archive --format=tar.gz --prefix="$prefix" -o "dist/$archive" HEAD
+          test -s "dist/$archive"
+          (cd dist && sha256sum "$archive" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          tar -tzf "dist/$archive" > dist/archive-files.txt
+          grep -Fx "${prefix}mix.exs" dist/archive-files.txt >/dev/null
+          grep -Fx "${prefix}LICENSE" dist/archive-files.txt >/dev/null
+          if grep -Fq "$archive" dist/archive-files.txt; then
+            echo "Release archive unexpectedly contains itself" >&2
+            exit 1
+          fi
