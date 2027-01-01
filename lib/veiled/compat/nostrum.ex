@@ -43,24 +43,29 @@ defmodule Veiled.Compat.Nostrum do
       iex> Veiled.Compat.Nostrum.rewrite_url("https://cdn.discordapp.com/avatars/123/abc.png")
       "https://cdn.veiled.lol/avatars/123/abc.png"
   """
-  @spec rewrite_url(String.t()) :: String.t()
-  def rewrite_url(url) when is_binary(url) do
+  @spec rewrite_url(String.t(), keyword()) :: String.t()
+  def rewrite_url(url, opts \\ []) when is_binary(url) and is_list(opts) do
     uri = URI.parse(url)
+    api_target = URI.parse(Keyword.get(opts, :api_base, @api_base))
+    gw_target = URI.parse(Keyword.get(opts, :gateway_url, @gateway_url))
+    cdn_target = URI.parse(Keyword.get(opts, :cdn_base, @cdn_base))
 
-    case uri.host do
-      host when host in ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"] ->
-        rewrite_api_uri(uri)
+    cond do
+      uri.host in ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"] ->
+        rewrite_api_uri(uri, api_target)
 
-      host when host in ["gateway.discord.gg", "gateway.discordapp.com"] ->
-        %{uri | scheme: uri.scheme || "wss", host: "gateway.veiled.lol"}
-        |> ensure_gateway_query()
+      is_binary(uri.host) and
+          (uri.host in ["gateway.discord.gg", "gateway.discordapp.com"] or
+             String.ends_with?(uri.host, ".discord.gg")) ->
+        %{uri | scheme: gw_target.scheme || uri.scheme || "wss", host: gw_target.host, port: gw_target.port}
+        |> ensure_gateway_query(gw_target)
         |> URI.to_string()
 
-      host when host in ["cdn.discordapp.com", "media.discordapp.net"] ->
-        %{uri | host: "cdn.veiled.lol"}
+      uri.host in ["cdn.discordapp.com", "media.discordapp.net"] ->
+        %{uri | scheme: cdn_target.scheme || uri.scheme || "https", host: cdn_target.host, port: cdn_target.port}
         |> URI.to_string()
 
-      _ ->
+      true ->
         url
     end
   end
@@ -71,34 +76,43 @@ defmodule Veiled.Compat.Nostrum do
   @spec config(keyword()) :: keyword()
   def config(opts \\ []) do
     encoding = Keyword.get(opts, :encoding, :etf)
+    api_base = Keyword.get(opts, :api_base, @api_base)
+    gw_url = Keyword.get(opts, :gateway_url, gateway_url(encoding))
+    cdn_base = Keyword.get(opts, :cdn_base, @cdn_base)
 
     [
-      api_base: Keyword.get(opts, :api_base, @api_base),
-      gateway_url: Keyword.get(opts, :gateway_url, gateway_url(encoding)),
-      cdn_base: Keyword.get(opts, :cdn_base, @cdn_base),
-      domain: "api.veiled.lol",
-      gateway_domain: "gateway.veiled.lol",
-      cdn_domain: "cdn.veiled.lol"
+      api_base: api_base,
+      gateway_url: gw_url,
+      cdn_base: cdn_base,
+      domain: URI.parse(api_base).host || "api.veiled.lol",
+      gateway_domain: URI.parse(gw_url).host || "gateway.veiled.lol",
+      cdn_domain: URI.parse(cdn_base).host || "cdn.veiled.lol"
     ]
   end
 
-  defp rewrite_api_uri(uri) do
-    path =
+  defp rewrite_api_uri(uri, target) do
+    base_path = String.trim_trailing(target.path || "/api/v10", "/")
+
+    tail =
       case uri.path do
-        nil -> "/api/v10"
-        "" -> "/api/v10"
-        "/api/v" <> _ = p -> p
-        "/api" <> rest -> "/api/v10" <> rest
-        other -> other
+        nil -> ""
+        "" -> ""
+        p -> Regex.replace(~r{^/api(?:/v\d+)?}, p, "")
       end
 
-    %{uri | host: "api.veiled.lol", path: path}
+    %{
+      uri
+      | scheme: target.scheme || uri.scheme || "https",
+        host: target.host || "api.veiled.lol",
+        port: target.port,
+        path: base_path <> tail
+    }
     |> URI.to_string()
   end
 
-  defp ensure_gateway_query(uri) do
+  defp ensure_gateway_query(uri, target) do
     if is_nil(uri.query) or uri.query == "" do
-      %{uri | path: uri.path || "/", query: "v=10&encoding=etf&compress=zlib-stream"}
+      %{uri | path: uri.path || "/", query: target.query || "v=10&encoding=etf&compress=zlib-stream"}
     else
       uri
     end

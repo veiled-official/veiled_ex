@@ -153,6 +153,22 @@ defmodule VeiledTest do
                "https://cdn.veiled.lol/attachments/1/2/img.webp"
 
       assert Nostrum.rewrite_url("https://example.com/hook") == "https://example.com/hook"
+
+      custom_opts = [
+        api_base: "http://127.0.0.1:4915/api/v10",
+        gateway_url: "ws://127.0.0.1:4915/?v=10&encoding=json",
+        cdn_base: "http://127.0.0.1:4915"
+      ]
+
+      assert Nostrum.rewrite_url("https://discord.com/api/v9/users/@me", custom_opts) ==
+               "http://127.0.0.1:4915/api/v10/users/@me"
+
+      assert Nostrum.rewrite_url("wss://gateway-us-east1-b.discord.gg/?v=10&encoding=json", custom_opts) ==
+               "ws://127.0.0.1:4915/?v=10&encoding=json"
+
+      cfg = Nostrum.config(custom_opts)
+      assert cfg[:domain] == "127.0.0.1"
+      assert cfg[:gateway_domain] == "127.0.0.1"
     end
   end
 
