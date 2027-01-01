@@ -89,7 +89,8 @@ defmodule Veiled.REST do
     ensure_httpc_started()
     url = build_url(client.base_url, path, Keyword.get(opts, :query))
     headers = build_headers(client, opts)
-    do_request(client, method, url, headers, body, 0)
+    files = Keyword.get(opts, :files, [])
+    do_request(client, method, url, headers, body, files, 0)
   end
 
   def get_current_user(client), do: request(client, :get, "/users/@me")
@@ -182,6 +183,65 @@ defmodule Veiled.REST do
 
   def create_message(client, channel_id, params, opts \\ []) when is_map(params) do
     request(client, :post, "/channels/#{channel_id}/messages", params, opts)
+  end
+
+  @doc """
+  Creates a message with a multipart/form-data file attachment (`payload_json` + `files[0]`).
+
+  `file` may be a map `%{filename: "hello.txt", content: "...", content_type: "text/plain"}`
+  (with atom or string keys; `:data` is accepted as an alias for `:content` and `:content_type`
+  defaults to `"application/octet-stream"`), or a `{filename, content}` / `{filename, content, content_type}` tuple.
+  """
+  def create_message_with_file(client, channel_id, params, file, opts \\ [])
+      when is_map(params) do
+    request(
+      client,
+      :post,
+      "/channels/#{channel_id}/messages",
+      params,
+      Keyword.put(opts, :files, [file])
+    )
+  end
+
+  @doc """
+  Encodes a `multipart/form-data` request body containing optional `payload_json` and `files[n]` parts.
+  """
+  @spec build_multipart(String.t(), term(), list()) :: binary()
+  def build_multipart(boundary, payload, files) when is_binary(boundary) and is_list(files) do
+    json_part =
+      if payload != nil do
+        [
+          "--",
+          boundary,
+          "\r\n",
+          "Content-Disposition: form-data; name=\"payload_json\"\r\n",
+          "Content-Type: application/json\r\n\r\n",
+          JSON.encode!(payload),
+          "\r\n"
+        ]
+      else
+        []
+      end
+
+    file_parts =
+      files
+      |> Enum.with_index()
+      |> Enum.map(fn {file, idx} ->
+        {filename, content, content_type} = normalize_file_part(file, idx)
+        safe_filename = filename |> String.replace(["\"", "\r", "\n"], "")
+
+        [
+          "--",
+          boundary,
+          "\r\n",
+          "Content-Disposition: form-data; name=\"files[#{idx}]\"; filename=\"#{safe_filename}\"\r\n",
+          "Content-Type: #{content_type}\r\n\r\n",
+          content,
+          "\r\n"
+        ]
+      end)
+
+    IO.iodata_to_binary([json_part, file_parts, "--", boundary, "--\r\n"])
   end
 
   def edit_message(client, channel_id, message_id, params, opts \\ []) when is_map(params) do
@@ -559,19 +619,25 @@ defmodule Veiled.REST do
     base ++ extra
   end
 
-  defp do_request(client, method, url, headers, body, attempt) do
+  defp do_request(client, method, url, headers, body, files, attempt) do
     url_charlist = String.to_charlist(url)
 
     http_req =
-      case {method, body} do
-        {m, nil} when m in [:get, :delete] ->
+      cond do
+        is_list(files) and files != [] ->
+          boundary = "----VeiledExBoundary" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+          mp_body = build_multipart(boundary, body, files)
+          content_type = String.to_charlist("multipart/form-data; boundary=#{boundary}")
+          {url_charlist, headers, content_type, mp_body}
+
+        method in [:get, :delete] and is_nil(body) ->
           {url_charlist, headers}
 
-        {_m, nil} ->
+        is_nil(body) ->
           {url_charlist, headers, ~c"application/json", ""}
 
-        {_m, payload} ->
-          {url_charlist, headers, ~c"application/json", JSON.encode!(payload)}
+        true ->
+          {url_charlist, headers, ~c"application/json", JSON.encode!(body)}
       end
 
     http_opts = [
@@ -584,7 +650,7 @@ defmodule Veiled.REST do
       when attempt < client.max_retries ->
         delay_ms = compute_retry_after_ms(resp_headers, resp_body, attempt)
         client.sleep_fn.(delay_ms)
-        do_request(client, method, url, headers, body, attempt + 1)
+        do_request(client, method, url, headers, body, files, attempt + 1)
 
       {:ok, {{_http_ver, 204, _reason}, _resp_headers, _resp_body}} ->
         {:ok, nil}
@@ -651,5 +717,22 @@ defmodule Veiled.REST do
       {val, _} when val >= 0 -> val
       _ -> nil
     end
+  end
+
+  defp normalize_file_part({filename, content}, _idx)
+       when is_binary(filename) and is_binary(content) do
+    {filename, content, "application/octet-stream"}
+  end
+
+  defp normalize_file_part({filename, content, content_type}, _idx)
+       when is_binary(filename) and is_binary(content) and is_binary(content_type) do
+    {filename, content, content_type}
+  end
+
+  defp normalize_file_part(file, idx) when is_map(file) do
+    filename = Map.get(file, :filename) || Map.get(file, "filename") || "file_#{idx}.bin"
+    content = Map.get(file, :content) || Map.get(file, "content") || Map.get(file, :data) || Map.get(file, "data") || <<>>
+    content_type = Map.get(file, :content_type) || Map.get(file, "content_type") || "application/octet-stream"
+    {to_string(filename), IO.iodata_to_binary(content), to_string(content_type)}
   end
 end
