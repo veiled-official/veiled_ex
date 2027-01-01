@@ -22,7 +22,15 @@ jobs:
           mix compile --warnings-as-errors
           mix test --trace
       - name: Package source archive
-        run: tar -czf "veiled-ex-${GITHUB_REF_NAME}.tar.gz" --exclude=.git .
+        run: |
+          archive="veiled-ex-${GITHUB_REF_NAME}.tar.gz"
+          git archive --format=tar.gz --prefix="veiled-ex-${GITHUB_REF_NAME}/" --output="$archive" "$GITHUB_SHA"
+          tar -tzf "$archive" > archive-files.txt
+          grep -Fx "veiled-ex-${GITHUB_REF_NAME}/mix.exs" archive-files.txt
+          if grep -Fq "$archive" archive-files.txt; then
+            echo "Release archive unexpectedly contains itself" >&2
+            exit 1
+          fi
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
