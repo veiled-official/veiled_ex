@@ -253,6 +253,58 @@ defmodule VeiledTest do
       wh_exec_req = Enum.find(recorded, fn r -> String.starts_with?(r.path, "/api/v10/webhooks/wh_1/wh_tok") end)
       assert wh_exec_req.headers["authorization"] == nil
     end
+
+    test "supports multipart/form-data file uploads and normalizes HTTP 400/50035 errors" do
+      {:ok, agent} = Agent.start_link(fn -> %{attempts: 0, requests: []} end)
+      {port, server_pid} = start_http_loopback_server(agent)
+
+      on_exit(fn ->
+        if Process.alive?(server_pid), do: Process.exit(server_pid, :kill)
+      end)
+
+      client =
+        REST.new("test-bot-token",
+          base_url: "http://127.0.0.1:#{port}/api/v10"
+        )
+
+      assert {:ok, %{"id" => "msg_file_1", "attachments" => [%{"filename" => "hello.txt"}]}} =
+               REST.create_message_with_file(
+                 client,
+                 "555",
+                 %{"content" => "see attached"},
+                 %{
+                   filename: "hello.txt",
+                   content_type: "text/plain",
+                   content: "hello veiled elixir multipart"
+                 }
+               )
+
+      recorded = Agent.get(agent, &Enum.reverse(&1.requests))
+      upload_req = Enum.find(recorded, fn r -> r.method == "POST" and r.path == "/api/v10/channels/555/messages" end)
+      assert upload_req != nil
+
+      ct = upload_req.headers["content-type"]
+      assert String.starts_with?(ct, "multipart/form-data; boundary=")
+      [_, boundary] = String.split(ct, "boundary=", parts: 2)
+
+      assert String.contains?(upload_req.body, "--#{boundary}\r\n")
+      assert String.contains?(upload_req.body, "Content-Disposition: form-data; name=\"payload_json\"")
+      assert String.contains?(upload_req.body, "\"content\":\"see attached\"")
+      assert String.contains?(upload_req.body, "Content-Disposition: form-data; name=\"files[0]\"; filename=\"hello.txt\"")
+      assert String.contains?(upload_req.body, "Content-Type: text/plain")
+      assert String.contains?(upload_req.body, "hello veiled elixir multipart")
+      assert String.contains?(upload_req.body, "--#{boundary}--\r\n")
+
+      assert {:error, %REST.Error{} = err} =
+               REST.get_channel(client, "99999999999999999999999999999")
+
+      assert err.status == 400
+      assert err.code == 50035
+      assert String.contains?(err.message, "snowflake")
+      assert err.body["code"] == 50035
+      assert String.contains?(Exception.message(err), "status=400")
+      assert String.contains?(Exception.message(err), "code=50035")
+    end
   end
 
   describe "Gateway v10 GenServer against embedded OTP :gen_tcp WebSocket loopback" do
@@ -335,7 +387,7 @@ defmodule VeiledTest do
           %{st | requests: [%{method: method, path: path, headers: headers, body: body} | st.requests]}
         end)
 
-        {status, resp_headers, resp_body} = route_mock_rest(method, path, body, agent)
+        {status, resp_headers, resp_body} = route_mock_rest(method, path, headers, body, agent)
 
         header_lines =
           Enum.map_join(resp_headers, "", fn {k, v} -> "#{k}: #{v}\r\n" end)
@@ -398,105 +450,122 @@ defmodule VeiledTest do
     end
   end
 
-  defp route_mock_rest("GET", "/api/v10/users/@me", _body, _agent) do
+  defp route_mock_rest("GET", "/api/v10/channels/99999999999999999999999999999", _headers, _body, _agent) do
+    json_resp("400 Bad Request", %{
+      "code" => 50035,
+      "message" => "Invalid Form Body: snowflake exceeds uint64 range"
+    })
+  end
+
+  defp route_mock_rest("GET", "/api/v10/users/@me", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "1001", "username" => "veiled-ex-bot"})
   end
 
-  defp route_mock_rest("POST", "/api/v10/channels/555/messages", body, agent) do
-    decoded = JSON.decode!(body)
+  defp route_mock_rest("POST", "/api/v10/channels/555/messages", headers, body, agent) do
+    content_type = Map.get(headers, "content-type", "")
 
-    if Map.has_key?(decoded, "poll") do
-      json_resp("200 OK", %{"id" => "poll_msg", "poll" => decoded["poll"]})
+    if String.starts_with?(String.downcase(content_type), "multipart/form-data") do
+      json_resp("200 OK", %{
+        "id" => "msg_file_1",
+        "channel_id" => "555",
+        "attachments" => [%{"filename" => "hello.txt"}]
+      })
     else
-      attempt =
-        Agent.get_and_update(agent, fn st ->
-          {st.attempts, %{st | attempts: st.attempts + 1}}
-        end)
+      decoded = JSON.decode!(body)
 
-      if attempt == 0 do
-        {
-          "429 Too Many Requests",
-          [{"Content-Type", "application/json"}, {"Retry-After", "0.05"}],
-          JSON.encode!(%{"message" => "You are being rate limited.", "retry_after" => 0.05})
-        }
+      if Map.has_key?(decoded, "poll") do
+        json_resp("200 OK", %{"id" => "poll_msg", "poll" => decoded["poll"]})
       else
-        json_resp("200 OK", %{"id" => "msg_1", "content" => decoded["content"]})
+        attempt =
+          Agent.get_and_update(agent, fn st ->
+            {st.attempts, %{st | attempts: st.attempts + 1}}
+          end)
+
+        if attempt == 0 do
+          {
+            "429 Too Many Requests",
+            [{"Content-Type", "application/json"}, {"Retry-After", "0.05"}],
+            JSON.encode!(%{"message" => "You are being rate limited.", "retry_after" => 0.05})
+          }
+        else
+          json_resp("200 OK", %{"id" => "msg_1", "content" => decoded["content"]})
+        end
       end
     end
   end
 
-  defp route_mock_rest("GET", "/api/v10/channels/555/polls/poll_msg/answers/1", _body, _agent) do
+  defp route_mock_rest("GET", "/api/v10/channels/555/polls/poll_msg/answers/1", _headers, _body, _agent) do
     json_resp("200 OK", %{"users" => [%{"id" => "u1"}]})
   end
 
-  defp route_mock_rest("POST", "/api/v10/channels/555/polls/poll_msg/expire", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/channels/555/polls/poll_msg/expire", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "poll_msg"})
   end
 
-  defp route_mock_rest("POST", "/api/v10/guilds/g1/soundboard-sounds", body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/guilds/g1/soundboard-sounds", _headers, body, _agent) do
     decoded = JSON.decode!(body)
     json_resp("200 OK", %{"sound_id" => "snd_1", "name" => decoded["name"], "volume" => decoded["volume"]})
   end
 
-  defp route_mock_rest("POST", "/api/v10/channels/555/send-soundboard-sound", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/channels/555/send-soundboard-sound", _headers, _body, _agent) do
     {"204 No Content", [], ""}
   end
 
-  defp route_mock_rest("PUT", "/api/v10/guilds/g1/members/u2", _body, _agent) do
+  defp route_mock_rest("PUT", "/api/v10/guilds/g1/members/u2", _headers, _body, _agent) do
     json_resp("201 Created", %{"user" => %{"id" => "u2"}})
   end
 
-  defp route_mock_rest("PATCH", "/api/v10/guilds/g1/members/u2", body, _agent) do
+  defp route_mock_rest("PATCH", "/api/v10/guilds/g1/members/u2", _headers, body, _agent) do
     decoded = JSON.decode!(body)
     json_resp("200 OK", %{"flags" => decoded["flags"]})
   end
 
-  defp route_mock_rest("POST", "/api/v10/guilds/g1/bulk-ban", body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/guilds/g1/bulk-ban", _headers, body, _agent) do
     decoded = JSON.decode!(body)
     json_resp("200 OK", %{"banned_users" => decoded["user_ids"], "failed_users" => []})
   end
 
-  defp route_mock_rest("GET", "/api/v10/guilds/g1/prune?days=7", _body, _agent) do
+  defp route_mock_rest("GET", "/api/v10/guilds/g1/prune?days=7", _headers, _body, _agent) do
     json_resp("200 OK", %{"pruned" => 3})
   end
 
-  defp route_mock_rest("POST", "/api/v10/guilds/g1/auto-moderation/rules", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/guilds/g1/auto-moderation/rules", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "rule_1"})
   end
 
-  defp route_mock_rest("POST", "/api/v10/stage-instances", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/stage-instances", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "stage_1"})
   end
 
-  defp route_mock_rest("POST", "/api/v10/channels/555/webhooks", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/channels/555/webhooks", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "wh_1", "token" => "wh_tok"})
   end
 
-  defp route_mock_rest("POST", "/api/v10/webhooks/wh_1/wh_tok?wait=true", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/webhooks/wh_1/wh_tok?wait=true", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "wh_msg"})
   end
 
-  defp route_mock_rest("PUT", "/api/v10/applications/app1/role-connections/metadata", body, _agent) do
+  defp route_mock_rest("PUT", "/api/v10/applications/app1/role-connections/metadata", _headers, body, _agent) do
     {"200 OK", [{"Content-Type", "application/json"}], body}
   end
 
-  defp route_mock_rest("POST", "/api/v10/applications/app1/entitlements", _body, _agent) do
+  defp route_mock_rest("POST", "/api/v10/applications/app1/entitlements", _headers, _body, _agent) do
     json_resp("200 OK", %{"id" => "ent_1"})
   end
 
-  defp route_mock_rest("DELETE", "/api/v10/applications/app1/entitlements/ent_1", _body, _agent) do
+  defp route_mock_rest("DELETE", "/api/v10/applications/app1/entitlements/ent_1", _headers, _body, _agent) do
     {"204 No Content", [], ""}
   end
 
-  defp route_mock_rest("GET", "/api/v10/guilds/g1/audit-logs?limit=10", _body, _agent) do
+  defp route_mock_rest("GET", "/api/v10/guilds/g1/audit-logs?limit=10", _headers, _body, _agent) do
     json_resp("200 OK", %{"audit_log_entries" => []})
   end
 
-  defp route_mock_rest("PUT", "/api/v10/applications/app1/guilds/g1/commands/cmd1/permissions", body, _agent) do
+  defp route_mock_rest("PUT", "/api/v10/applications/app1/guilds/g1/commands/cmd1/permissions", _headers, body, _agent) do
     {"200 OK", [{"Content-Type", "application/json"}], body}
   end
 
-  defp route_mock_rest(method, path, _body, _agent) do
+  defp route_mock_rest(method, path, _headers, _body, _agent) do
     json_resp("404 Not Found", %{"message" => "Unmocked route: #{method} #{path}"})
   end
 
