@@ -261,6 +261,9 @@ defmodule Veiled.Gateway do
   @spec close(pid()) :: :ok
   def close(pid), do: GenServer.stop(pid, :normal)
 
+  @spec close_for_resume(pid()) :: :ok
+  def close_for_resume(pid), do: GenServer.call(pid, :close_for_resume)
+
   @impl true
   def init(opts) do
     token = Keyword.fetch!(opts, :token)
@@ -308,6 +311,10 @@ defmodule Veiled.Gateway do
   end
 
   @impl true
+  def handle_call(:close_for_resume, _from, state) do
+    {:stop, :normal, :ok, Map.put(state, :close_code, 4000)}
+  end
+
   def handle_call({:send_payload, payload}, _from, state) do
     res = transmit_payload(state, payload)
     {:reply, res, state}
@@ -381,7 +388,7 @@ defmodule Veiled.Gateway do
   def terminate(_reason, state) do
     if state.heartbeat_timer, do: Process.cancel_timer(state.heartbeat_timer)
     if state.zlib_stream, do: ZlibStream.close(state.zlib_stream)
-    if state.ws, do: WebSocket.close(state.ws)
+    if state.ws, do: WebSocket.close(state.ws, Map.get(state, :close_code, 1000))
     :ok
   end
 
