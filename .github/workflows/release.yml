@@ -13,6 +13,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify release tag matches package version
+        run: |
+          version=$(sed -n 's/^  @version "\([^"]*\)".*/\1/p' mix.exs)
+          test -n "$version"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Release tag must match package version v$version" >&2
+            exit 1
+          fi
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: '1.17'
@@ -23,11 +31,19 @@ jobs:
           mix test --trace
       - name: Verify Hex package build
         run: mix local.hex --force && mix hex.build
+      - name: Require Hex API key
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: test -n "$HEX_API_KEY" || { echo 'HEX_API_KEY is required' >&2; exit 1; }
       - name: Package source archive
         run: |
           mkdir -p dist
           git archive --format=tar.gz --prefix="veiled-ex-${GITHUB_REF_NAME}/" -o "dist/veiled-ex-${GITHUB_REF_NAME}.tar.gz" HEAD
           (cd dist && sha256sum veiled-ex-*.tar.gz > SHA256SUMS.txt)
+      - name: Publish to Hex.pm
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: mix hex.publish --yes
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -35,8 +51,3 @@ jobs:
             dist/veiled-ex-*.tar.gz
             dist/SHA256SUMS.txt
           generate_release_notes: true
-      - name: Publish to Hex.pm
-        env:
-          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
-        if: ${{ env.HEX_API_KEY != '' }}
-        run: mix hex.publish --yes
